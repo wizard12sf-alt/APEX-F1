@@ -1,0 +1,82 @@
+name: Build APEX F1 Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'APEX_F1_ULTIMATE_SOURCE.zip'
+      - '.github/workflows/build-apk.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: barichello/godot-ci:4.3
+
+    steps:
+      - name: Download repository
+        uses: actions/checkout@v4
+
+      - name: Extract game project
+        run: |
+          unzip -q APEX_F1_ULTIMATE_SOURCE.zip -d game
+          PROJECT_DIR=$(find game -name project.godot -printf '%h\n' | head -n 1)
+          echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
+
+      - name: Configure Android export
+        run: |
+          mkdir -p ~/.config/godot
+          mkdir -p ~/.local/share/godot/export_templates
+          mv /root/.config/godot ~/.config/godot
+          mv /root/.local/share/godot/export_templates/4.3.stable ~/.local/share/godot/export_templates/4.3.stable
+          echo 'export/android/java_sdk_path = "/usr/lib/jvm/java-17-openjdk-amd64"' >> ~/.config/godot/editor_settings-4.3.tres
+
+      - name: Create Android preset
+        run: |
+          cd "$PROJECT_DIR"
+          cat > export_presets.cfg <<'EOF'
+          [preset.0]
+          name="Android"
+          platform="Android"
+          runnable=true
+          advanced_options=false
+          dedicated_server=false
+          custom_features=""
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path="build/APEX_F1.apk"
+          patches=PackedStringArray()
+          encryption_include_filters=""
+          encryption_exclude_filters=""
+          seed=0
+          encrypt_pck=false
+          encrypt_directory=false
+
+          [preset.0.options]
+          custom_template/debug=""
+          custom_template/release=""
+          gradle_build/use_gradle_build=false
+          architectures/armeabi-v7a=false
+          architectures/arm64-v8a=true
+          architectures/x86=false
+          architectures/x86_64=false
+          version/code=1
+          version/name="1.0"
+          package/unique_name="com.apexf1.racing"
+          package/name="APEX F1"
+          EOF
+
+      - name: Export APK
+        run: |
+          cd "$PROJECT_DIR"
+          mkdir -p build
+          godot --headless --editor --path . --quit
+          godot --headless --path . --export-debug "Android" build/APEX_F1.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: APEX-F1-APK
+          path: game/**/build/APEX_F1.apk
+          if-no-files-found: error
