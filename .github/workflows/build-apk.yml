@@ -1,82 +1,112 @@
+
 name: Build APEX F1 Android APK
 
 on:
   workflow_dispatch:
   push:
     paths:
-      - 'APEX_F1_ULTIMATE_SOURCE.zip'
-      - '.github/workflows/build-apk.yml'
+      - '**'
+
+permissions:
+  contents: read
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-    container:
-      image: barichello/godot-ci:4.3
-
+    runs-on: ubuntu-22.04
     steps:
-      - name: Download repository
+      - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+
+      - name: Download Godot 4.3 and export templates
+        run: |
+          mkdir -p "$HOME/godot" "$HOME/.local/share/godot/export_templates/4.3.stable"
+          wget -q https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip -O "$HOME/godot/godot.zip"
+          unzip -q "$HOME/godot/godot.zip" -d "$HOME/godot"
+          chmod +x "$HOME/godot/Godot_v4.3-stable_linux.x86_64"
+          wget -q https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz -O "$HOME/godot/templates.tpz"
+          unzip -q "$HOME/godot/templates.tpz" -d "$HOME/godot/templates"
+          cp "$HOME/godot/templates/templates"/* "$HOME/.local/share/godot/export_templates/4.3.stable/"
+          echo "$HOME/godot" >> "$GITHUB_PATH"
 
       - name: Extract game project
         run: |
-          unzip -q APEX_F1_ULTIMATE_SOURCE.zip -d game
-          PROJECT_DIR=$(find game -name project.godot -printf '%h\n' | head -n 1)
-          echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
+          ZIP_FILE="$(find . -maxdepth 2 -type f -iname 'APEX_F1_ULTIMATE_SOURCE.zip' | head -n 1)"
+          if [ -z "$ZIP_FILE" ]; then
+            echo "APEX_F1_ULTIMATE_SOURCE.zip was not found."
+            exit 1
+          fi
+          mkdir -p game
+          unzip -q "$ZIP_FILE" -d game
+          PROJECT_DIR="$(find game -name project.godot -printf '%h\n' | head -n 1)"
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "project.godot was not found."
+            exit 1
+          fi
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-      - name: Configure Android export
-        run: |
-          mkdir -p ~/.config/godot
-          mkdir -p ~/.local/share/godot/export_templates
-          mv /root/.config/godot ~/.config/godot
-          mv /root/.local/share/godot/export_templates/4.3.stable ~/.local/share/godot/export_templates/4.3.stable
-          echo 'export/android/java_sdk_path = "/usr/lib/jvm/java-17-openjdk-amd64"' >> ~/.config/godot/editor_settings-4.3.tres
-
-      - name: Create Android preset
+      - name: Create Android export preset and debug signing key
         run: |
           cd "$PROJECT_DIR"
-          cat > export_presets.cfg <<'EOF'
+          keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          cat > export_presets.cfg <<'PRESET'
           [preset.0]
           name="Android"
           platform="Android"
           runnable=true
-          advanced_options=false
           dedicated_server=false
-          custom_features=""
           export_filter="all_resources"
           include_filter=""
           exclude_filter=""
-          export_path="build/APEX_F1.apk"
-          patches=PackedStringArray()
-          encryption_include_filters=""
-          encryption_exclude_filters=""
-          seed=0
+          export_path="build/APEX-F1.apk"
           encrypt_pck=false
           encrypt_directory=false
+          script_export_mode=2
 
           [preset.0.options]
           custom_template/debug=""
           custom_template/release=""
           gradle_build/use_gradle_build=false
+          gradle_build/export_format=0
+          gradle_build/min_sdk=23
+          gradle_build/target_sdk=34
           architectures/armeabi-v7a=false
           architectures/arm64-v8a=true
           architectures/x86=false
           architectures/x86_64=false
-          version/code=1
-          version/name="1.0"
-          package/unique_name="com.apexf1.racing"
-          package/name="APEX F1"
-          EOF
+          keystore/debug="debug.keystore"
+          keystore/debug_user="androiddebugkey"
+          keystore/debug_password="android"
+          keystore/release=""
+          keystore/release_user=""
+          keystore/release_password=""
+          PRESET
+          mkdir -p build
 
       - name: Export APK
         run: |
-          cd "$PROJECT_DIR"
-          mkdir -p build
-          godot --headless --editor --path . --quit
-          godot --headless --path . --export-debug "Android" build/APEX_F1.apk
+          "$HOME/godot/Godot_v4.3-stable_linux.x86_64" --headless --path "$PROJECT_DIR" --export-debug "Android" "$PROJECT_DIR/build/APEX-F1.apk"
 
-      - name: Upload APK
+      - name: Upload APK artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: APEX-F1-APK
-          path: game/**/build/APEX_F1.apk
+          name: APEX-F1-Android-APK
+          path: game/**/build/APEX-F1.apk
           if-no-files-found: error
+          retention-days: 7
